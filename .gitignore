@@ -11,3 +11,7 @@ renders/
 certs/
 # Pinned mcp-publisher binary downloaded by scripts/publish-mcp.mjs
 .tools/
+
+playwright-report/
+test-results/
+audio-studio-smoke.exe

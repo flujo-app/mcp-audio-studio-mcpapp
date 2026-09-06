@@ -10,7 +10,9 @@ type ResultListener = (result: StudioToolResult) => void;
 
 export const STUDIO_DISPLAY_MODES: McpUiDisplayMode[] = ["inline", "fullscreen", "pip"];
 
-const embedded = window.parent !== window;
+export const embedded = window.parent !== window;
+let accessToken = "";
+export function setAccessToken(token: string): void { accessToken = token; }
 const app = embedded
   ? new App(
       { name: "MCP Audio Studio", version: "0.2.1" },
@@ -18,6 +20,8 @@ const app = embedded
     )
   : undefined;
 const listeners = new Set<ResultListener>();
+const connection = app?.connect();
+void connection?.catch(() => {});
 
 function browserDownload(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
@@ -34,7 +38,7 @@ if (app) {
   app.ontoolresult = (result) => {
     for (const listener of listeners) listener(result as StudioToolResult);
   };
-  void app.connect();
+
 }
 
 export function onHostResult(listener: ResultListener): () => void {
@@ -43,10 +47,13 @@ export function onHostResult(listener: ResultListener): () => void {
 }
 
 export async function callTool(name: string, args: Record<string, unknown> = {}): Promise<StudioToolResult> {
-  if (app) return await app.callServerTool({ name, arguments: args }) as StudioToolResult;
+  if (app) { await connection; return await app.callServerTool({ name, arguments: args }) as StudioToolResult; }
   const response = await fetch(`/api/tool/${encodeURIComponent(name)}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + accessToken },
+    credentials: "omit",
+    cache: "no-store",
+    signal: AbortSignal.timeout(60_000),
     body: JSON.stringify(args),
   });
   const result = await response.json() as StudioToolResult & { error?: string };

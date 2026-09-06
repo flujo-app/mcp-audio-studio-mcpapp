@@ -1,39 +1,53 @@
 name: CI
-
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
   pull_request:
-
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22
+          - os: windows-latest
+            node: 22
+          - os: ubuntu-latest
+            node: 24
+          - os: windows-latest
+            node: 24
+          - os: macos-14
+            node: 24
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run check
-      - run: node ./dist/index.js --version
-
-      # npm and npx expose bins as SYMLINKS in node_modules/.bin on Linux and macOS,
-      # while Windows gets a .cmd shim that passes the real path. The old entry-point
-      # guard compared import.meta.url to process.argv[1] as strings, so main() was
-      # skipped on POSIX systems and clients reported
-      # "MCP error -32000: Connection closed". Starting the server through a symlink
-      # here keeps that regression from returning.
-      - name: Verify the server answers initialize through a symlinked bin
-        run: |
-          mkdir -p /tmp/posix-bin
-          ln -sf "$PWD/dist/index.js" /tmp/posix-bin/mcp-audio-studio
-          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0.0"}}}'
-          response="$(printf '%s\n' "$request" | timeout 60 node /tmp/posix-bin/mcp-audio-studio --stdio | head -n 1)"
-          echo "$response"
-          echo "$response" | grep -q '"serverInfo"'
-
-      - run: npm pack --dry-run
+      - run: npm run test:wire
+      - run: npm run test:package
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Install Chromium for browser acceptance
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npx playwright install --with-deps chromium
+      - name: Verify standalone login and sandboxed MCP Apps host bridge
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        run: npm run test:browser
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: matrix.node == 24
+        with:
+          bun-version: 1.4.2
+      - name: Build native standalone executable
+        if: matrix.node == 24
+        run: bun build ./dist/index.js --compile --outfile audio-studio-smoke.exe
+      - name: Exercise native executable through both protocol eras and real WAV worker
+        if: matrix.node == 24
+        run: node scripts/wire-smoke.mjs ./audio-studio-smoke.exe --standalone
