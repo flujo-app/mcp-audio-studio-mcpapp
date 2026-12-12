@@ -8,7 +8,7 @@ import type {
   StudioProject,
   Track,
 } from "../shared/types.js";
-import { renderProject } from "./audio-renderer.js";
+import { renderInWorker } from "./render-task.js";
 import { makeEffect, makeStep, makeTrack, ProjectStore } from "./project.js";
 
 export interface ToolResult {
@@ -23,14 +23,14 @@ export interface ActionDefinition {
   schema: z.ZodObject<z.ZodRawShape>;
   readOnly?: boolean;
   destructive?: boolean;
-  handler: (input: Record<string, unknown>) => Promise<ToolResult>;
+  handler: (input: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResult>;
 }
 
 export interface StudioRuntime {
   store: ProjectStore;
   actions: Map<string, ActionDefinition>;
   renders: Map<string, RenderRecord>;
-  call(name: string, input: unknown): Promise<ToolResult>;
+  call(name: string, input: unknown, signal?: AbortSignal): Promise<ToolResult>;
 }
 
 const id = z.string().min(1);
@@ -173,7 +173,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       preset: z.string().max(160).optional(),
       waveform: z.enum(["sine", "square", "sawtooth", "triangle"]).optional(),
       octave: z.number().int().min(-4).max(4).optional(),
-      parameters: z.record(z.union([z.number(), z.string(), z.boolean()])).optional(),
+      parameters: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).optional(),
     }),
     handler: async (input) => projectResult(await store.mutate((project) => {
       const track = trackById(project, input.trackId as string);
@@ -404,7 +404,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       trackId: id,
       type: z.enum(["filter", "delay", "reverb", "distortion", "compressor", "chorus", "limiter"]),
       mix: finite.min(0).max(1).optional(),
-      parameters: z.record(z.number().finite()).optional(),
+      parameters: z.record(z.string(), z.number().finite()).optional(),
     }),
     handler: async (input) => {
       let created!: Effect;
@@ -427,7 +427,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       name: z.string().min(1).max(100).optional(),
       enabled: z.boolean().optional(),
       mix: finite.min(0).max(1).optional(),
-      parameters: z.record(z.number().finite()).optional(),
+      parameters: z.record(z.string(), z.number().finite()).optional(),
     }),
     handler: async (input) => projectResult(await store.mutate((project) => {
       const effect = effectById(trackById(project, input.trackId as string), input.effectId as string);
@@ -461,7 +461,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       vendor: z.string().max(160).default("Unknown"),
       uri: z.string().url().optional(),
       path: z.string().optional(),
-      parameters: z.record(z.number().finite()).optional(),
+      parameters: z.record(z.string(), z.number().finite()).optional(),
     }),
     handler: async (input) => {
       const pluginId = randomUUID();
@@ -489,7 +489,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       pluginId: id,
       name: z.string().min(1).max(160).optional(),
       enabled: z.boolean().optional(),
-      parameters: z.record(z.number().finite()).optional(),
+      parameters: z.record(z.string(), z.number().finite()).optional(),
       state: z.string().optional(),
     }),
     handler: async (input) => projectResult(await store.mutate((project) => {
@@ -593,8 +593,9 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
       bars: z.number().int().min(1).max(128).optional(),
     }),
     readOnly: true,
-    handler: async ({ name, sampleRate, bars }) => {
-      const rendered = renderProject(store.snapshot(), { sampleRate: sampleRate as number, bars: bars as number | undefined });
+    handler: async ({ name, sampleRate, bars }, signal) => {
+      const rendered = await renderInWorker(store.snapshot(), { sampleRate: sampleRate as number, bars: bars as number | undefined }, signal);
+      signal?.throwIfAborted();
       const renderId = randomUUID();
       const record: RenderRecord = {
         id: renderId,
@@ -607,7 +608,7 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
         createdAt: new Date().toISOString(),
       };
       renders.set(renderId, record);
-      while (renders.size > 8) renders.delete(renders.keys().next().value!);
+      while (renders.size > 8 || [...renders.values()].reduce((sum, item) => sum + item.buffer.length, 0) > 128 * 1024 * 1024) renders.delete(renders.keys().next().value!);
       return {
         content: [
           { type: "text", text: `Rendered ${record.name} (${record.durationSeconds.toFixed(2)}s, ${record.sampleRate} Hz stereo). Render ID: ${renderId}` },
@@ -646,11 +647,12 @@ export async function createStudioRuntime(dataPath?: string): Promise<StudioRunt
     store,
     actions,
     renders,
-    async call(name, input) {
+    async call(name, input, signal) {
+      signal?.throwIfAborted();
       const action = actions.get(name);
       if (!action) throw new Error(`Unknown studio tool: ${name}`);
       const parsed = action.schema.parse(input ?? {});
-      return action.handler(parsed);
+      return action.handler(parsed, signal);
     },
   };
   return runtime;

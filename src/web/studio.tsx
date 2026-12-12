@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import type { AudioClip, AutomationLane, Effect, EffectType, StudioProject, Track } from "../shared/types.js";
 import { AudioEngine } from "./audio-engine.js";
-import { callTool, downloadBase64File, downloadTextFile, onHostResult, updateModelContext, type StudioToolResult } from "./bridge.js";
+import { embedded, setAccessToken, callTool, downloadBase64File, downloadTextFile, onHostResult, updateModelContext, type StudioToolResult } from "./bridge.js";
 import { normalizeAudioFileToWav } from "./wav.js";
 import "./studio.css";
 
@@ -60,7 +60,9 @@ async function decodePeaks(clip: AudioClip): Promise<number[]> {
   let pending = waveformCache.get(cacheKey);
   if (!pending) {
     pending = (async () => {
-      const bytes = await (await fetch(source)).arrayBuffer();
+      const bytes = source.startsWith("data:")
+        ? Uint8Array.from(atob(source.slice(source.indexOf(",") + 1)), char => char.charCodeAt(0)).buffer
+        : await (await fetch(source, { signal: AbortSignal.timeout(15_000), credentials: "omit" })).arrayBuffer();
       waveformContext ??= new AudioContext();
       const buffer = await waveformContext.decodeAudioData(bytes.slice(0));
       const channel = buffer.getChannelData(0);
@@ -498,4 +500,25 @@ function Studio(): React.ReactElement {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<Studio />);
+function StudioEntry(): React.ReactElement {
+  const [connected, setConnected] = useState(embedded);
+  const [error, setError] = useState("");
+  if (connected) return <Studio />;
+  return <main style={{ maxWidth: 420, margin: "12vh auto", padding: 24 }}>
+    <h1>Audio Studio</h1>
+    <p>Enter this studio's access token to open your project.</p>
+    <form onSubmit={async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const token = String(new FormData(form).get("token") ?? "");
+      setAccessToken(token);
+      try { await callTool("get_project"); form.reset(); setConnected(true); }
+      catch { setAccessToken(""); setError("Unable to connect. Check the access token and try again."); }
+    }}>
+      <label>Access token<input name="token" type="password" autoComplete="off" required minLength={32} style={{ display: "block", width: "100%", margin: "12px 0" }}/></label>
+      <button type="submit">Open studio</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  </main>;
+}
+createRoot(document.getElementById("root")!).render(<StudioEntry />);

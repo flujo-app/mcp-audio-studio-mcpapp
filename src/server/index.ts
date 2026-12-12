@@ -1,145 +1,122 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import cors from "cors";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import express from "express";
 import selfsigned from "selfsigned";
 import studioHtml from "virtual:studio-html";
 import { createStudioRuntime, type StudioRuntime } from "./actions.js";
 import { isEntrypoint } from "./is-entrypoint.js";
 import { createStudioMcpServer } from "./mcp.js";
+import { httpSecurity, normalizedOrigin, standaloneCsp, validateToken, type HttpSecurityOptions } from "./http-security.js";
 
 type Mode = "stdio" | "http" | "https";
-
-function parseArguments(argv: string[]): { mode: Mode; port: number; host: string; dataPath?: string } {
-  const mode: Mode = argv.includes("--https") ? "https" : argv.includes("--http") ? "http" : "stdio";
-  const valueAfter = (flag: string): string | undefined => {
-    const index = argv.indexOf(flag);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  return {
-    mode,
-    port: Number(valueAfter("--port") ?? process.env.MCP_AUDIO_STUDIO_PORT ?? 3100),
-    host: valueAfter("--host") ?? process.env.MCP_AUDIO_STUDIO_HOST ?? "127.0.0.1",
-    dataPath: valueAfter("--data") ?? process.env.MCP_AUDIO_STUDIO_DATA,
-  };
-}
-
-async function handleMcpRequest(runtime: StudioRuntime, request: express.Request, response: express.Response): Promise<void> {
-  const server = createStudioMcpServer(runtime);
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  response.on("close", () => {
-    void transport.close();
-    void server.close();
-  });
-  await server.connect(transport);
-  await transport.handleRequest(request, response, request.body);
+export function parseArguments(argv: string[], env = process.env) {
+  const modes = argv.filter(value => ["--stdio", "--http", "--https"].includes(value));
+  if (modes.length > 1) throw new Error("Choose only one transport.");
+  const mode: Mode = modes[0] === "--https" ? "https" : modes[0] === "--http" ? "http" : "stdio";
+  const values: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    if (["--stdio", "--http", "--https"].includes(argv[i])) continue;
+    if (!["--port", "--host", "--data"].includes(argv[i]) || !argv[i + 1] || argv[i + 1].startsWith("--")) throw new Error("Unknown or incomplete argument: " + argv[i]);
+    values[argv[i]] = argv[++i];
+  }
+  const portText = values["--port"] ?? env.MCP_AUDIO_STUDIO_PORT ?? "3100";
+  const port = Number(portText);
+  if (!/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be 1-65535.");
+  const host = values["--host"] ?? env.MCP_AUDIO_STUDIO_HOST ?? "127.0.0.1";
+  if (!host || /[\s/@?#\\]/.test(host)) throw new Error("Invalid bind host.");
+  const parseOrigins = (value?: string) => value ? value.split(",").map(item => normalizedOrigin(item.trim())) : [];
+  return { mode, port, host, dataPath: values["--data"] ?? env.MCP_AUDIO_STUDIO_DATA,
+    token: mode === "stdio" ? undefined : validateToken(env.MCP_AUDIO_STUDIO_TOKEN),
+    allowedOrigins: parseOrigins(env.MCP_AUDIO_STUDIO_ALLOWED_ORIGINS),
+    mediaOrigins: parseOrigins(env.MCP_AUDIO_STUDIO_MEDIA_ORIGINS) };
 }
 
 async function createHttpsOptions(): Promise<https.ServerOptions> {
   const certPath = process.env.MCP_AUDIO_STUDIO_TLS_CERT;
   const keyPath = process.env.MCP_AUDIO_STUDIO_TLS_KEY;
-  if (certPath && keyPath) {
-    return { cert: await readFile(certPath), key: await readFile(keyPath) };
-  }
+  if (Boolean(certPath) !== Boolean(keyPath)) throw new Error("Configure both TLS certificate and key.");
+  if (certPath && keyPath) return { cert: await readFile(certPath), key: await readFile(keyPath) };
   const generated = selfsigned.generate([{ name: "commonName", value: "localhost" }], {
-    days: 7,
-    keySize: 2048,
-    algorithm: "sha256",
-    extensions: [{ name: "subjectAltName", altNames: [
-      { type: 2, value: "localhost" },
-      { type: 7, ip: "127.0.0.1" },
-    ] }],
+    days: 7, keySize: 2048, algorithm: "sha256",
+    extensions: [{ name: "subjectAltName", altNames: [{ type: 2, value: "localhost" }, { type: 7, ip: "127.0.0.1" }] }],
   });
-  console.error("[audio-studio] No TLS certificate configured; using an ephemeral self-signed localhost certificate.");
+  console.error("[audio-studio] Using an ephemeral self-signed localhost certificate.");
   return { cert: generated.cert, key: generated.private };
 }
 
-async function startWeb(runtime: StudioRuntime, mode: "http" | "https", host: string, port: number): Promise<void> {
+export function createStudioHttpApp(runtime: StudioRuntime, options: HttpSecurityOptions) {
   const app = express();
   app.disable("x-powered-by");
-  app.use(cors({ origin: true, exposedHeaders: ["Mcp-Session-Id"] }));
+  app.use(httpSecurity(options));
   app.use(express.json({ limit: "64mb" }));
-  app.get("/", (_request, response) => response.type("html").send(studioHtml));
-  app.get("/health", (_request, response) => response.json({ ok: true, name: "mcp-audio-studio", revision: runtime.store.snapshot().revision }));
+  const handler = createMcpHandler(() => createStudioMcpServer(runtime, options.mediaOrigins), {
+    legacy: "stateless",
+    onerror: () => console.error("[audio-studio] Rejected MCP request."),
+  });
+  const mcp = toNodeHandler(handler, { onerror: () => console.error("[audio-studio] MCP adapter error.") });
+  app.get("/", (_request, response) => {
+    response.set("Content-Security-Policy", standaloneCsp(studioHtml, options.mediaOrigins));
+    response.set("Permissions-Policy", "camera=(), microphone=(self), clipboard-write=(self)");
+    response.type("html").send(studioHtml);
+  });
+  app.get("/health", (_request, response) => response.json({ ok: true, name: "mcp-audio-studio" }));
   app.post("/api/tool/:name", async (request, response) => {
-    try {
-      response.json(await runtime.call(request.params.name, request.body));
-    } catch (error) {
-      response.status(400).json({ error: error instanceof Error ? error.message : String(error) });
-    }
+    const controller = new AbortController();
+    response.on("close", () => { if (!response.writableEnded) controller.abort(); });
+    try { response.json(await runtime.call(request.params.name, request.body, controller.signal)); }
+    catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : "Tool failed." }); }
   });
   app.get("/renders/:id", (request, response) => {
     const render = runtime.renders.get(request.params.id);
     if (!render) return response.status(404).json({ error: "Render not found or expired." });
-    response.setHeader("Content-Type", render.mimeType);
-    response.setHeader("Content-Disposition", `attachment; filename=\"${render.name}\"`);
+    response.set({ "Content-Type": render.mimeType, "Content-Disposition": 'attachment; filename="' + render.name + '"' });
     response.send(render.buffer);
   });
-  app.post("/mcp", (request, response, next) => {
-    void handleMcpRequest(runtime, request, response).catch(next);
-  });
-  app.get("/mcp", (_request, response) => response.status(405).set("Allow", "POST").json({ error: "Use POST for stateless Streamable HTTP." }));
-  app.delete("/mcp", (_request, response) => response.status(405).set("Allow", "POST").json({ error: "Use POST for stateless Streamable HTTP." }));
+  app.all("/mcp", (request, response) => { void mcp(request, response, request.body); });
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
-    console.error("[audio-studio] HTTP error:", error);
-    if (!response.headersSent) response.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    const code = (error as { status?: number })?.status;
+    if (!response.headersSent) response.status(code === 413 ? 413 : code === 400 ? 400 : 500)
+      .json({ error: code === 413 ? "Request body too large." : code === 400 ? "Invalid JSON body." : "Internal server error." });
   });
-
-  const server = mode === "https"
-    ? https.createServer(await createHttpsOptions(), app)
-    : http.createServer(app);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, resolve);
-  });
-  console.error(`[audio-studio] ${mode.toUpperCase()} MCP endpoint: ${mode}://${host}:${port}/mcp`);
-  console.error(`[audio-studio] Standalone studio: ${mode}://${host}:${port}/`);
+  return { app, close: () => handler.close() };
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
-  if (argv.includes("--version") || argv.includes("-v")) {
-    console.log("mcp-audio-studio 0.2.1");
-    return;
-  }
+  if (argv.includes("--version") || argv.includes("-v")) { console.log("mcp-audio-studio 0.2.3"); return; }
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(`MCP Audio Studio 0.2.1
-
-Usage:
-  mcp-audio-studio --stdio                 Start the MCP stdio transport (default)
-  mcp-audio-studio --http [--port 3100]    Start Streamable HTTP and the standalone UI
-  mcp-audio-studio --https [--port 3100]   Start HTTPS (self-signed unless certs are configured)
-
-Options:
-  --host <address>   Bind address (default: 127.0.0.1)
-  --port <number>    HTTP/HTTPS port (default: 3100)
-  --data <path>      Persist the project to a JSON file
-  --version          Print the version
-  --help             Show this help
-
-Environment:
-  MCP_AUDIO_STUDIO_HOST, MCP_AUDIO_STUDIO_PORT, MCP_AUDIO_STUDIO_DATA
-  MCP_AUDIO_STUDIO_TLS_CERT, MCP_AUDIO_STUDIO_TLS_KEY`);
+    console.log(`MCP Audio Studio 0.2.3
+Usage: mcp-audio-studio [--stdio | --http | --https] [--host address] [--port 3100] [--data path]
+HTTP requires MCP_AUDIO_STUDIO_TOKEN (32+ random URL-safe characters).
+MCP_AUDIO_STUDIO_ALLOWED_ORIGINS: comma-separated exact HTTP(S) origins for network/proxy use.
+MCP_AUDIO_STUDIO_MEDIA_ORIGINS: optional exact HTTP(S) origins for browser audio imports.
+MCP_AUDIO_STUDIO_HOST, MCP_AUDIO_STUDIO_PORT, MCP_AUDIO_STUDIO_DATA configure defaults.
+MCP_AUDIO_STUDIO_TLS_CERT and MCP_AUDIO_STUDIO_TLS_KEY configure HTTPS.
+Each process serves one operator's shared project. Use separate processes/data files for separate operators.`);
     return;
   }
   const options = parseArguments(argv);
   const runtime = await createStudioRuntime(options.dataPath);
   if (options.mode === "stdio") {
-    const server = createStudioMcpServer(runtime);
-    await server.connect(new StdioServerTransport());
+    const serving = await serveStdio(() => createStudioMcpServer(runtime, options.mediaOrigins), {
+      legacy: "serve", onerror: () => console.error("[audio-studio] Rejected MCP stdio message."),
+    });
+    process.once("SIGTERM", () => { void serving.close(); });
+    process.once("SIGINT", () => { void serving.close(); });
     return;
   }
-  await startWeb(runtime, options.mode, options.host, options.port);
+  const serving = createStudioHttpApp(runtime, { ...options, mode: options.mode, token: options.token! });
+  const server = options.mode === "https" ? https.createServer(await createHttpsOptions(), serving.app) : http.createServer(serving.app);
+  server.requestTimeout = 65_000;
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(options.port, options.host, resolve); });
+  const close = () => { server.close(); server.closeAllConnections(); void serving.close(); };
+  process.once("SIGTERM", close); process.once("SIGINT", close);
+  console.error("[audio-studio] " + options.mode.toUpperCase() + " studio on " + options.host + ":" + options.port + "; MCP endpoint /mcp.");
 }
-
-const invokedDirectly = isEntrypoint(import.meta.url);
-const runningAsCompiledBunExecutable = Boolean((globalThis as Record<string, unknown>).Bun)
-  && !/\.[cm]?[jt]sx?$/i.test(process.argv[1] ?? "");
-if (invokedDirectly || runningAsCompiledBunExecutable) {
-  main().catch((error) => {
-    console.error("[audio-studio] Fatal error:", error);
-    process.exitCode = 1;
-  });
+const runningAsCompiledBunExecutable = Boolean((globalThis as Record<string, unknown>).Bun) && !/\.[cm]?[jt]sx?$/i.test(process.argv[1] ?? "");
+if (isEntrypoint(import.meta.url) || runningAsCompiledBunExecutable) {
+  main().catch((error) => { console.error("[audio-studio] " + (error instanceof Error ? error.message : "Startup failed.")); process.exitCode = 1; });
 }

@@ -558,7 +558,7 @@ export class AudioEngine {
     const context = await this.ensureContext();
     let buffer = this.clipBuffers.get(clip.id);
     if (!buffer) {
-      const bytes = clip.dataUrl ? dataUrlBytes(clip.dataUrl) : await (await fetch(clip.sourceUrl!)).arrayBuffer();
+      const bytes = clip.dataUrl ? dataUrlBytes(clip.dataUrl) : await (await fetch(clip.sourceUrl!, { signal: AbortSignal.timeout(15_000), credentials: "omit" })).arrayBuffer();
       buffer = await context.decodeAudioData(bytes.slice(0));
       this.clipBuffers.set(clip.id, buffer);
     }

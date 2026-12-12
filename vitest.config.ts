@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "virtual:studio-html": fileURLToPath(new URL("./tests/studio-html.ts", import.meta.url)),
+      "virtual:render-worker": fileURLToPath(new URL("./tests/render-worker-source.ts", import.meta.url)),
     },
   },
   test: {

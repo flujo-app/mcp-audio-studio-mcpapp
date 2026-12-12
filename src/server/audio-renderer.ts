@@ -362,6 +362,9 @@ export function renderProject(project: StudioProject, options: { sampleRate?: nu
   const secondsPerStep = 60 / project.transport.tempo / project.transport.stepsPerBeat;
   const durationSeconds = requestedSteps * secondsPerStep + 1.5;
   const frameCount = Math.ceil(durationSeconds * sampleRate);
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 120 || frameCount > 6_000_000) {
+    throw new Error("Render must be at most 120 seconds and 6 million frames; reduce bars or sample rate.");
+  }
   const left = new Float32Array(frameCount);
   const right = new Float32Array(frameCount);
   const sendALeft = new Float32Array(frameCount);

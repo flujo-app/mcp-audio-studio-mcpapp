@@ -3,7 +3,7 @@
   "name": "io.github.mario-andreschak/mcp-audio-studio",
   "title": "MCP Audio Studio",
   "description": "A digital audio workstation MCP App with sequencing, mixing, effects, automation, and rendering.",
-  "version": "0.2.1",
+  "version": "0.2.3",
   "repository": {
     "url": "https://github.com/flujo-app/mcp-audio-studio-mcpapp",
     "source": "github"
@@ -22,7 +22,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "mcp-audio-studio",
-      "version": "0.2.1",
+      "version": "0.2.3",
       "transport": {
         "type": "stdio"
       },

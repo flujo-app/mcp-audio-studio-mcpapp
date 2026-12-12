@@ -57,15 +57,25 @@ const serverOptions = {
   bundle: true,
   platform: "node",
   format: "esm",
-  target: ["node18"],
+  target: ["node22"],
   minify: false,
   sourcemap: watch ? "inline" : false,
   legalComments: "none",
   banner: { js: "#!/usr/bin/env node\nimport { createRequire as __audioStudioCreateRequire } from 'node:module'; const require = __audioStudioCreateRequire(import.meta.url);" },
-  plugins: [studioHtmlPlugin],
+  plugins: [studioHtmlPlugin, {
+    name: "render-worker",
+    setup(buildContext) {
+      buildContext.onResolve({ filter: /^virtual:render-worker$/ }, () => ({ path: "render-worker", namespace: "render-worker" }));
+      buildContext.onLoad({ filter: /.*/, namespace: "render-worker" }, async () => {
+        const worker = await build({ absWorkingDir: root, entryPoints: ["src/server/render-worker.ts"], bundle: true, platform: "node", format: "cjs", target: "node22", write: false });
+        return { contents: "export default " + JSON.stringify(worker.outputFiles[0].text), loader: "js", watchFiles: [path.join(root, "src/server/render-worker.ts"), path.join(root, "src/server/audio-renderer.ts"), path.join(root, "src/shared/automation.ts")] };
+      });
+    },
+  }],
   logLevel: "info",
 };
 
+if (path.dirname(distDirectory) !== root || path.basename(distDirectory) !== "dist") throw new Error("Invalid build output path.");
 await rm(distDirectory, { recursive: true, force: true });
 await mkdir(distDirectory, { recursive: true });
 if (watch) {

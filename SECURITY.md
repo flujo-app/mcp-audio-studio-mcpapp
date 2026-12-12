@@ -15,4 +15,6 @@ Include the affected version, transport, MCP host, reproduction steps, and impac
 - MCP tool input is untrusted and validated with Zod.
 - The server owns durable project state; iframe/widget state is not authoritative.
 - The MCP App is delivered as a sandboxed, self-contained HTML resource.
-- VST3 paths and states are inert metadata in version 0.1.x. No native binary is loaded.
+- VST3 paths and states are inert metadata in this release. No native binary is loaded.
+
+HTTP is one operator per process, protected by an operator-configured bearer token and exact Origin/Host allowlists. Separate operators need separate processes and data paths. The public root contains a static login shell; health exposes no project revision. Tokens are kept only in browser memory.

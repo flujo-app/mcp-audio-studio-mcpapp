@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseStudioProject } from "./project-schema.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -122,12 +123,6 @@ export function createDefaultProject(name = "Neon Session"): StudioProject {
   };
 }
 
-function isProject(value: unknown): value is StudioProject {
-  if (!value || typeof value !== "object") return false;
-  const project = value as Partial<StudioProject>;
-  return project.schemaVersion === 1 && typeof project.name === "string" && Array.isArray(project.tracks);
-}
-
 function normalizeProject(project: StudioProject): StudioProject {
   for (const track of project.tracks) {
     if (!Array.isArray(track.patterns)) {
@@ -151,10 +146,10 @@ export class ProjectStore {
     if (dataPath) {
       try {
         const parsed = JSON.parse(await readFile(path.resolve(dataPath), "utf8"));
-        if (isProject(parsed)) return new ProjectStore(parsed, dataPath);
+        return new ProjectStore(parseStudioProject(parsed), dataPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          console.error(`[audio-studio] Could not load ${dataPath}:`, error);
+          throw new Error("Could not load the existing project. Repair or restore that file before starting the studio.", { cause: error });
         }
       }
     }
@@ -166,23 +161,25 @@ export class ProjectStore {
   }
 
   async replace(next: StudioProject): Promise<StudioProject> {
-    if (!isProject(next)) throw new Error("Unsupported project document");
+    const validated = parseStudioProject(next);
     const now = new Date().toISOString();
-    this.project = normalizeProject(structuredClone({ ...next, revision: this.project.revision + 1, updatedAt: now }));
+    this.project = normalizeProject(structuredClone({ ...validated, revision: this.project.revision + 1, updatedAt: now }));
     await this.persist();
     return this.snapshot();
   }
 
   async reset(name?: string): Promise<StudioProject> {
-    this.project = createDefaultProject(name);
+    this.project = { ...createDefaultProject(name), revision: this.project.revision + 1 };
     await this.persist();
     return this.snapshot();
   }
 
   async mutate(mutator: (project: StudioProject) => void): Promise<StudioProject> {
-    mutator(this.project);
-    this.project.revision += 1;
-    this.project.updatedAt = new Date().toISOString();
+    const draft = this.snapshot();
+    mutator(draft);
+    draft.revision += 1;
+    draft.updatedAt = new Date().toISOString();
+    this.project = normalizeProject(parseStudioProject(draft));
     await this.persist();
     return this.snapshot();
   }

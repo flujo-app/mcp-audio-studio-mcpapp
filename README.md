@@ -24,17 +24,18 @@ The model and the person use the same authoritative project. Every UI action cal
 
 ### npm via npx (recommended)
 
-The package is published on [npm](https://www.npmjs.com/package/mcp-audio-studio). With Node.js 18 or newer, run it without installing or cloning the repository:
+The package is published on [npm](https://www.npmjs.com/package/mcp-audio-studio). With Node.js 22 or 24 LTS, run it without installing or cloning the repository:
 
 ```bash
 # MCP stdio
 npx -y mcp-audio-studio@latest --stdio
 
-# HTTP MCP endpoint + standalone studio
+# HTTP MCP endpoint + standalone studio (generate once, keep the token private)
+export MCP_AUDIO_STUDIO_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")"
 npx -y mcp-audio-studio@latest --http --port 3100
 ```
 
-The HTTP studio opens at `http://127.0.0.1:3100/`; the MCP endpoint is `http://127.0.0.1:3100/mcp`.
+The HTTP studio opens at `http://127.0.0.1:3100/`; enter the configured token in its login form. The MCP endpoint is `http://127.0.0.1:3100/mcp`; configure your HTTP client to send `Authorization: Bearer <token>`. The browser keeps the token only in memory, so reloading requires login again. Stdio uses its parent process access and needs no HTTP token.
 
 ### One standalone executable
 
@@ -45,6 +46,7 @@ Download the executable for Windows, macOS, or Linux from [GitHub Releases](http
 ./mcp-audio-studio-windows-x64.exe --stdio
 
 # HTTPS MCP endpoint + standalone studio
+# Set MCP_AUDIO_STUDIO_TOKEN to a private random token of at least 32 characters first.
 ./mcp-audio-studio-windows-x64.exe --https --port 3100
 ```
 
@@ -123,7 +125,7 @@ The bundled Web Audio and offline render engines process built-in instruments/ef
 
 Pass `--data ./studio-project.json` or set `MCP_AUDIO_STUDIO_DATA` to persist every revision. Imported audio is stored as a data URL inside the project. Browser imports and microphone recordings are normalized to PCM WAV so browser playback and offline rendering use the same asset; direct MCP imports should provide PCM/float WAV data. Offline rendering always emits 16-bit stereo WAV.
 
-Recent renders are kept in memory (up to eight) and are accessible with `get_render` or, in web mode, `GET /renders/:id`.
+Recent renders are kept in memory (up to eight and 128 MiB total) and are accessible with `get_render` or authenticated `GET /renders/:id`. Rendering runs in a cancellable worker with a 30-second deadline, at most two concurrent renders, and a limit of 120 seconds / 6 million frames per render. Reduce bars or sample rate for larger arrangements. Projects are validated before replacing state; failed edits do not partially mutate the project.
 
 ## Development
 
@@ -135,7 +137,9 @@ npm run build
 npm run serve
 ```
 
-`npm run build` produces a single `./dist/index.js` with the entire minified React MCP App embedded as a string. Tests use the official MCP SDK’s linked in-memory transport to verify tool and UI resource discovery.
+`npm run build` produces a single `./dist/index.js` with the React MCP App and render worker embedded. Run `npm run test:wire` and `npm run test:package` after building to verify actual modern/legacy stdio and an installed production-only tarball. `npx playwright install chromium && npm run test:browser` exercises standalone login and the sandboxed Apps bridge. CI covers Node 22/24, Windows/Linux/macOS, and native Bun executables.
+
+Server transport uses split SDK v2 with explicit 2026-07-28 serving and deliberate 2025-era fallback. HTTP creates a fresh MCP server per request while retaining the same operator-owned project. Modern calls include their required protocol envelope and routing headers. Current Apps 1.7.5 still uses SDK v1 internally; those build dependencies are bundled into the browser view. The production server registers portable Apps metadata directly through SDK v2.
 
 ### Publishing to npm
 
@@ -154,10 +158,13 @@ Run `npm run release:check` to validate the release helper without publishing.
 
 ## Security
 
-- The web server disables identifying headers and uses a 64 MB JSON limit for embedded audio.
+- One process serves one operator and one shared project. Use separate processes, tokens and data paths for separate operators.
+- HTTP requires `MCP_AUDIO_STUDIO_TOKEN` (32–256 random URL-safe characters) on MCP, tool and render routes, including loopback. Only the credential-free UI shell and basic process health are public. Tokens are never placed in the Apps resource, project, cookies, browser storage or URLs.
+- Exact Host and Origin allowlists apply even with a valid token. For a proxy or network bind, set `MCP_AUDIO_STUDIO_ALLOWED_ORIGINS` to comma-separated public HTTP(S) origins, for example `https://studio.example.com`. Wildcard binding requires this explicit configuration; forwarded headers do not establish trust. Use trusted HTTPS when carrying tokens over a network.
+- Responses use no-store/no-referrer; the standalone page has a restrictive CSP and all JSON bodies have a 64 MiB limit.
 - MCP App permissions request microphone and clipboard-write; hosts may deny either capability.
 - The app declares inline, fullscreen, and picture-in-picture (`pip`) display-mode support; the host chooses which declared modes are available.
-- Remote WAM and audio URLs are represented in project state but are not allowed by the embedded MCP App CSP in this release.
+- Remote audio requires explicit `MCP_AUDIO_STUDIO_MEDIA_ORIGINS` (comma-separated exact HTTP(S) origins), which also declares the required Apps CSP domains. With none configured, use local audio imports. Network audio reads have a 15-second timeout. WAM/VST3 slots remain inert metadata; remote plugin code is never loaded.
 - VST3 paths are metadata only and are never executed.
 
 See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
