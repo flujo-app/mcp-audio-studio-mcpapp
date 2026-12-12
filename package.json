@@ -64,13 +64,13 @@
     "access": "public"
   },
   "dependencies": {
-    "@modelcontextprotocol/node": "^2.0.0",
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "express": "^5.1.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "selfsigned": "^3.0.1",
-    "zod": "^4.5.4"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.0.0",
