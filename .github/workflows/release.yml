@@ -17,7 +17,7 @@ jobs:
             artifact: mcp-audio-studio-linux-x64
           - os: windows-latest
             artifact: mcp-audio-studio-windows-x64.exe
-          - os: macos-14
+          - os: macos-15
             artifact: mcp-audio-studio-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
