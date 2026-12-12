@@ -9,7 +9,7 @@ export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 // normalizes ui/resourceUri and MIME metadata; register that metadata with v2.
 export function createStudioMcpServer(runtime: StudioRuntime, mediaOrigins: string[] = []): McpServer {
   const server = new McpServer({
-    name: "MCP Audio Studio", version: "0.2.1",
+    name: "MCP Audio Studio", version: "0.2.3",
     description: "Interactive digital audio workstation with sequencing, mixing, effects, automation, plugins, and WAV rendering.",
   });
   server.registerResource("Audio Studio UI", STUDIO_RESOURCE_URI,

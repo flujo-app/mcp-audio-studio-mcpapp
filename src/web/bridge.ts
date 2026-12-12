@@ -15,7 +15,7 @@ let accessToken = "";
 export function setAccessToken(token: string): void { accessToken = token; }
 const app = embedded
   ? new App(
-      { name: "MCP Audio Studio", version: "0.2.1" },
+      { name: "MCP Audio Studio", version: "0.2.3" },
       { availableDisplayModes: STUDIO_DISPLAY_MODES },
     )
   : undefined;

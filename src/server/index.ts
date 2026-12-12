@@ -86,9 +86,9 @@ export function createStudioHttpApp(runtime: StudioRuntime, options: HttpSecurit
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
-  if (argv.includes("--version") || argv.includes("-v")) { console.log("mcp-audio-studio 0.2.1"); return; }
+  if (argv.includes("--version") || argv.includes("-v")) { console.log("mcp-audio-studio 0.2.3"); return; }
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(`MCP Audio Studio 0.2.1
+    console.log(`MCP Audio Studio 0.2.3
 Usage: mcp-audio-studio [--stdio | --http | --https] [--host address] [--port 3100] [--data path]
 HTTP requires MCP_AUDIO_STUDIO_TOKEN (32+ random URL-safe characters).
 MCP_AUDIO_STUDIO_ALLOWED_ORIGINS: comma-separated exact HTTP(S) origins for network/proxy use.
